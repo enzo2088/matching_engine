@@ -1,0 +1,7 @@
+*.out
+*.prof
+*.test
+bench.txt
+/bin/
+testdata/fuzz/
+.DS_Store

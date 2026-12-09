@@ -1,0 +1,80 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Project
+
+`go-matching-engine` is a simplified spot-exchange matching engine in pure Go. It uses only the standard library plus small, justified dependencies, and no blockchain frameworks. It is a portfolio project: correctness, determinism, and honest benchmarks matter more than features. The full scope and acceptance criteria are in a local study plan outside this repo (`../blockchain-practice-projects.md`, section 2), which may not be present.
+
+The deterministic matching core will later be reused by `cosmos-exchange-chain`. Keep that core free of goroutines, I/O, wall-clock time, and randomness, so it can be lifted out unchanged.
+
+The user communicates in Chinese. Code, comments, commit messages, README, and docs are in English.
+
+## Commands
+
+Use the Go version declared in `go.mod`.
+
+```bash
+go build ./...
+go vet ./...
+golangci-lint run ./...                          # if installed
+
+go test ./...                                    # all tests
+go test -race ./...                              # required before merge; must report no races
+go test ./internal/orderbook -run TestPartialFill -v   # single test (regex on name)
+go test ./internal/orderbook -run 'TestMatch/price_priority' -v  # single subtest
+
+go test -bench=. -benchmem -run=^$ ./...         # benchmarks only
+go test -bench=BenchmarkMatch -benchmem -count=10 -run=^$ ./internal/engine | tee bench.txt
+go test -bench=BenchmarkMatch -cpuprofile cpu.out -memprofile mem.out -run=^$ ./internal/engine
+go tool pprof -http=:8080 cpu.out
+
+go test -run=^$ -fuzz=FuzzMul -fuzztime=30s ./internal/fixed   # one fuzz target at a time
+```
+
+The Go toolchain is installed at `~/.local/go`. If `go` is not on PATH in a non-interactive shell, prefix commands with `export PATH="$HOME/.local/go/bin:$PATH"`. The module path is `github.com/enzo2088/matching_engine`.
+
+Compare benchmark runs with `benchstat` (`golang.org/x/perf/cmd/benchstat`).
+
+## Architecture (target design; update as the code lands)
+
+```
+cmd/engine/        entrypoint (API / demo runner)
+internal/fixed/    fixed-point price & quantity types
+internal/orderbook/  per-market book: price levels + FIFO queues + order index
+internal/engine/   matching logic (limit, market, cancel, partial fill) — pure & deterministic
+internal/sequencer/  single writer per market; markets run in parallel
+internal/wal/      append-only event log, snapshot, recovery/replay
+```
+
+How the parts fit together:
+
+- **Data flow:** inbound command → the market's sequencer (a single goroutine) → WAL append → engine applies it to the order book → trade/events out.
+- **Isolation:** the engine and order book are single-threaded by design. They take no locks. Concurrency exists only at the sequencer layer, with one writer per market.
+- **Order book structure:** an ordered price index (B-Tree or similar) for bids and asks, where each price level holds a FIFO queue. A `map[OrderID]` gives O(1) lookup for cancels.
+- **Recovery:** load the latest snapshot, then replay WAL events after it. The resulting state must be byte-for-byte identical to the state before the crash.
+
+## Invariants (do not break)
+
+- **No `float64`/`float32` for prices, quantities, or notional.** Use `fixed.Decimal`, the single type for price, quantity, and notional:
+  - It stores 8 fractional digits as an int64, so the range is about ±9.2×10^10.
+  - `Add`, `Sub`, `Mul`, and `Neg` return `ErrOverflow` rather than wrapping. Never ignore their error, except where the invariant makes overflow impossible; in that case leave a comment saying why.
+  - `Mul` truncates toward zero. It is the only rounding rule; do not add another without updating the package doc.
+  - `Parse` rejects input with more than 8 fractional digits (`ErrPrecision`) and does not round it.
+- **Determinism:**
+  - The same ordered input must produce the same trades and final state.
+  - The engine must never iterate a Go map in a way that affects output. Sort first, or use the ordered index.
+  - No `time.Now()` or `rand` inside the engine. Timestamps and sequence numbers come in from the sequencer.
+- **Price-time priority:**
+  - Better price matches first.
+  - At the same price, the earlier sequence number matches first.
+  - Trades execute at the resting (maker) order's price.
+- **Market orders:** if the order is not fully filled, the unfilled remainder is cancelled and never rests on the book. Liquidity running out is a normal outcome, not an error.
+- **Every state change goes through the WAL.** Do not add any path that mutates the book without a corresponding logged event.
+
+## Testing expectations
+
+- Use table-driven tests for the matching rules. Cover price priority, time priority, cancel, partial fill, cancelling a nonexistent or already-filled order, no liquidity, and self-crossing.
+- Add a replay test: run N random orders from a fixed seed, record the WAL, replay it, and assert the state is equal.
+- Fuzz the order book against invariants: no crossed book after matching, quantities conserved, and the index consistent with the queues.
+- Benchmark results must state the machine, Go version, order distribution, and what is measured. Report pure in-memory, with-WAL, and through-API throughput separately. 100k orders/sec in memory is a goal, not a claim.
