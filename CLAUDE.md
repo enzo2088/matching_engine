@@ -50,6 +50,7 @@ internal/wal/      append-only event log, snapshot, recovery/replay
 How the parts fit together:
 
 - **Data flow:** inbound command → the market's sequencer (a single goroutine) → WAL append → engine applies it to the order book → trade/events out.
+- **Dependency direction:** `orderbook` imports `engine` for `Order`, so `engine` must not import `orderbook`. `engine.Matcher` depends on the small `engine.Book` interface (`Best`, `Add`, `Reduce`), which `*orderbook.Book` satisfies. Tests that need a real book live in the external package `engine_test`.
 - **Isolation:** the engine and order book are single-threaded by design. They take no locks. Concurrency exists only at the sequencer layer, with one writer per market.
 - **Order book structure:** an ordered price index (B-Tree or similar) for bids and asks, where each price level holds a FIFO queue. A `map[OrderID]` gives O(1) lookup for cancels.
 - **Recovery:** load the latest snapshot, then replay WAL events after it. The resulting state must be byte-for-byte identical to the state before the crash.
