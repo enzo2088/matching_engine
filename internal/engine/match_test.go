@@ -249,14 +249,32 @@ func TestSubmitRejectsInvalidTaker(t *testing.T) {
 }
 
 func TestSubmitDuplicateRestingID(t *testing.T) {
-	b := orderbook.New()
-	if err := b.Add(lim(1, buy, "90", "1").build(t)); err != nil {
-		t.Fatal(err)
+	tests := []struct {
+		name  string
+		taker spec
+	}{
+		// Would not cross, so it would try to rest under a taken ID.
+		{"same side", lim(1, buy, "80", "1")},
+		{"opposite side, no cross", lim(1, sell, "100", "1")},
+		// Would cross its own resting order: a self-trade under one ID.
+		{"opposite side, crosses itself", lim(1, sell, "90", "1")},
+		{"market order crosses itself", mkt(1, sell, "1")},
 	}
-	// Does not cross, so it tries to rest under an ID that is already on the book.
-	_, err := engine.NewMatcher(b).Submit(lim(1, sell, "100", "1").build(t), 1)
-	if !errors.Is(err, orderbook.ErrDuplicateOrder) {
-		t.Fatalf("error = %v, want %v", err, orderbook.ErrDuplicateOrder)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			b := orderbook.New()
+			if err := b.Add(lim(1, buy, "90", "1").build(t)); err != nil {
+				t.Fatal(err)
+			}
+			trades, err := engine.NewMatcher(b).Submit(tt.taker.build(t), 1)
+			if !errors.Is(err, engine.ErrDuplicateOrderID) {
+				t.Fatalf("error = %v, want %v", err, engine.ErrDuplicateOrderID)
+			}
+			if len(trades) != 0 {
+				t.Fatalf("got trades on rejected order: %+v", trades)
+			}
+			checkBook(t, b, map[engine.OrderID]string{1: "1"})
+		})
 	}
 }
 

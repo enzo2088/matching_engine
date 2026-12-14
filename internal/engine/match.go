@@ -6,12 +6,22 @@ import (
 	"github.com/enzo2088/matching_engine/internal/fixed"
 )
 
-var ErrNilOrder = errors.New("engine: nil order")
+var (
+	ErrNilOrder = errors.New("engine: nil order")
+	// ErrDuplicateOrderID means the incoming order reuses the ID of an order
+	// that is resting on the book.
+	ErrDuplicateOrderID = errors.New("engine: order id is already resting on the book")
+	// ErrOrderNotResting means a cancel named an order that is not on the book:
+	// it never existed, was already filled or cancelled, or was a market order.
+	ErrOrderNotResting = errors.New("engine: order is not resting on the book")
+)
 
 // Book is the part of an order book that matching needs. The orderbook package
 // implements it. Matching depends on this interface rather than the concrete
 // type because orderbook imports this package for Order.
 type Book interface {
+	// Get returns the resting order with the given ID.
+	Get(id OrderID) (*Order, bool)
 	// Best returns the front order of the best price level on side, or nil if
 	// that side is empty.
 	Best(side Side) *Order
@@ -20,6 +30,8 @@ type Book interface {
 	// Reduce decreases a resting order's remaining quantity by qty and removes
 	// the order when it reaches zero.
 	Reduce(id OrderID, qty fixed.Decimal) error
+	// Cancel removes a resting order and returns it.
+	Cancel(id OrderID) (*Order, error)
 }
 
 // Matcher applies incoming orders to one market's book.
@@ -54,11 +66,22 @@ func NewMatcher(book Book) *Matcher {
 //     a normal outcome, not an error.
 //
 // The taker is mutated in place: Seq is set and Remaining decreases with each
-// fill. An error after validation means the book broke its contract; in that
-// case the trades executed so far are returned with the error.
+// fill. For a market order, Remaining after Submit is the discarded quantity.
+//
+// An order whose ID is already resting is rejected before any matching, with
+// ErrDuplicateOrderID; otherwise it could trade against itself and then fail
+// to rest. The matcher only sees resting orders, so it cannot detect reuse of
+// an ID that was filled or cancelled earlier: unique IDs are the sequencer's
+// job.
+//
+// An error after validation means the book broke its contract; in that case
+// the trades executed so far are returned with the error.
 func (m *Matcher) Submit(taker *Order, seq uint64) ([]Trade, error) {
 	if err := validateTaker(taker); err != nil {
 		return nil, err
+	}
+	if _, resting := m.book.Get(taker.ID); resting {
+		return nil, ErrDuplicateOrderID
 	}
 	taker.Seq = seq
 
@@ -101,6 +124,22 @@ func (m *Matcher) Submit(taker *Order, seq uint64) ([]Trade, error) {
 		}
 	}
 	return trades, nil
+}
+
+// Cancel removes a resting order from the book and returns it, with Remaining
+// set to the quantity that was cancelled. A partially filled order can be
+// cancelled; its earlier trades stand.
+//
+// Cancelling an order that is not resting returns ErrOrderNotResting and
+// changes nothing. That covers unknown IDs, orders already filled or
+// cancelled, and market orders, which never rest. The matcher keeps no history
+// of finished orders, so it cannot tell these cases apart; an order-state store
+// above it can.
+func (m *Matcher) Cancel(id OrderID) (*Order, error) {
+	if _, resting := m.book.Get(id); !resting {
+		return nil, ErrOrderNotResting
+	}
+	return m.book.Cancel(id)
 }
 
 // crosses reports whether taker can trade against maker at maker's price.
