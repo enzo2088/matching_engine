@@ -3,6 +3,7 @@ package engine_test
 import (
 	"errors"
 	"math/rand"
+	"reflect"
 	"testing"
 
 	"github.com/enzo2088/matching_engine/internal/engine"
@@ -70,18 +71,34 @@ func runOps(t *testing.T, data []byte) {
 			if sideB%2 == 1 {
 				side = sell
 			}
+			// sideB's upper bits pick the time in force.
 			typ, price := engine.Limit, fixed.FromRaw(int64(90+priceB%20)*1e8)
+			tif := []engine.TimeInForce{engine.GTC, engine.IOC, engine.FOK, engine.PostOnly}[sideB>>1%4]
 			if kind%4 == 1 {
 				typ, price = engine.Market, fixed.Zero
+				tif = []engine.TimeInForce{engine.IOC, engine.FOK}[sideB>>1%2]
 			}
 			qty := fixed.FromRaw(int64(qtyB%16+1) * 25_000_000) // 0.25 .. 4.00
-			o, err := engine.NewOrder(nextID, market, side, typ, price, qty)
+			o, err := engine.NewOrderTIF(nextID, market, side, typ, tif, price, qty)
 			if err != nil {
-				t.Fatalf("seq %d: NewOrder: %v", seq, err)
+				t.Fatalf("seq %d: NewOrderTIF: %v", seq, err)
 			}
+			before := snapshot(b)
 			trades, err := m.Submit(o, seq)
-			if err != nil {
-				t.Fatalf("seq %d: Submit(%d): %v", seq, o.ID, err)
+			switch {
+			case err == nil:
+			case tif == engine.FOK && errors.Is(err, engine.ErrFOKNotFillable),
+				tif == engine.PostOnly && errors.Is(err, engine.ErrPostOnlyWouldTrade):
+				// A rejection must leave no trace: no trades, no book change.
+				if len(trades) != 0 || !o.Remaining.Equal(qty) {
+					t.Fatalf("seq %d: rejected %s order %d traded", seq, tif, o.ID)
+				}
+				if !reflect.DeepEqual(before, snapshot(b)) {
+					t.Fatalf("seq %d: rejected %s order %d changed the book", seq, tif, o.ID)
+				}
+				continue // the book is unchanged, so the checks below already hold
+			default:
+				t.Fatalf("seq %d: Submit(%d, %s): %v", seq, o.ID, tif, err)
 			}
 			l.add(&l.submitted, qty, t)
 			checkConservation(t, o, trades)
@@ -101,13 +118,24 @@ func runOps(t *testing.T, data []byte) {
 				l.add(&l.traded, tr.Quantity, t)
 			}
 			_, resting := b.Get(o.ID)
-			if typ == engine.Market {
+			switch tif {
+			case engine.GTC:
+				if resting != o.Remaining.IsPositive() {
+					t.Fatalf("seq %d: GTC order %d remaining %s, resting %v", seq, o.ID, o.Remaining, resting)
+				}
+			case engine.IOC:
 				if resting {
-					t.Fatalf("seq %d: market order %d rests on the book", seq, o.ID)
+					t.Fatalf("seq %d: IOC order %d rests on the book", seq, o.ID)
 				}
 				l.add(&l.discarded, o.Remaining, t)
-			} else if resting != o.Remaining.IsPositive() {
-				t.Fatalf("seq %d: order %d remaining %s, resting %v", seq, o.ID, o.Remaining, resting)
+			case engine.FOK:
+				if resting || !o.Remaining.IsZero() {
+					t.Fatalf("seq %d: accepted FOK order %d left remaining %s", seq, o.ID, o.Remaining)
+				}
+			case engine.PostOnly:
+				if len(trades) != 0 || !resting || !o.Remaining.Equal(qty) {
+					t.Fatalf("seq %d: post-only order %d took liquidity or did not rest whole", seq, o.ID)
+				}
 			}
 		}
 

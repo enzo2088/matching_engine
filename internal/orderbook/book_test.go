@@ -56,6 +56,39 @@ func TestPriceOrdering(t *testing.T) {
 	}
 }
 
+func TestOrdersInPriority(t *testing.T) {
+	b := New()
+	mustAdd(t, b, limit(t, 1, engine.Sell, "102", "1"))
+	mustAdd(t, b, limit(t, 2, engine.Sell, "101", "1"))
+	mustAdd(t, b, limit(t, 3, engine.Sell, "102", "1"))
+	mustAdd(t, b, limit(t, 4, engine.Sell, "101", "1"))
+	mustAdd(t, b, limit(t, 5, engine.Buy, "100", "1"))
+
+	var got []engine.OrderID
+	for o := range b.Orders(engine.Sell) {
+		got = append(got, o.ID)
+	}
+	if want := ids(2, 4, 1, 3); !reflect.DeepEqual(got, want) {
+		t.Errorf("ask order = %v, want %v", got, want)
+	}
+
+	// Stopping early must not visit further orders.
+	got = nil
+	for o := range b.Orders(engine.Sell) {
+		got = append(got, o.ID)
+		if len(got) == 2 {
+			break
+		}
+	}
+	if want := ids(2, 4); !reflect.DeepEqual(got, want) {
+		t.Errorf("early stop = %v, want %v", got, want)
+	}
+
+	for o := range New().Orders(engine.Buy) {
+		t.Errorf("empty book yielded order %d", o.ID)
+	}
+}
+
 func TestFIFOWithinLevel(t *testing.T) {
 	b := New()
 	for id := engine.OrderID(1); id <= 3; id++ {

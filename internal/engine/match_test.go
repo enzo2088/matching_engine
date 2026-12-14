@@ -21,6 +21,7 @@ type spec struct {
 	typ   engine.OrderType
 	price string
 	qty   string
+	tif   engine.TimeInForce // zero means the default for typ
 }
 
 func (s spec) build(t *testing.T) *engine.Order {
@@ -29,7 +30,11 @@ func (s spec) build(t *testing.T) *engine.Order {
 	if s.typ == engine.Limit {
 		price = fixed.MustParse(s.price)
 	}
-	o, err := engine.NewOrder(s.id, market, s.side, s.typ, price, fixed.MustParse(s.qty))
+	tif := s.tif
+	if tif == 0 {
+		tif = engine.DefaultTIF(s.typ)
+	}
+	o, err := engine.NewOrderTIF(s.id, market, s.side, s.typ, tif, price, fixed.MustParse(s.qty))
 	if err != nil {
 		t.Fatalf("NewOrder(%d): %v", s.id, err)
 	}
@@ -37,11 +42,11 @@ func (s spec) build(t *testing.T) *engine.Order {
 }
 
 func lim(id engine.OrderID, side engine.Side, price, qty string) spec {
-	return spec{id, side, engine.Limit, price, qty}
+	return spec{id: id, side: side, typ: engine.Limit, price: price, qty: qty}
 }
 
 func mkt(id engine.OrderID, side engine.Side, qty string) spec {
-	return spec{id, side, engine.Market, "", qty}
+	return spec{id: id, side: side, typ: engine.Market, qty: qty}
 }
 
 type wantTrade struct {

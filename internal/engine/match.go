@@ -2,6 +2,7 @@ package engine
 
 import (
 	"errors"
+	"iter"
 
 	"github.com/enzo2088/matching_engine/internal/fixed"
 )
@@ -14,6 +15,13 @@ var (
 	// ErrOrderNotResting means a cancel named an order that is not on the book:
 	// it never existed, was already filled or cancelled, or was a market order.
 	ErrOrderNotResting = errors.New("engine: order is not resting on the book")
+	// ErrFOKNotFillable rejects a fill-or-kill order whose full quantity is not
+	// available within its limit.
+	ErrFOKNotFillable = errors.New("engine: fill-or-kill order cannot be filled in full")
+	// ErrPostOnlyWouldTrade rejects a post-only order that would trade on
+	// arrival: a buy priced at or above the best ask, or a sell at or below the
+	// best bid.
+	ErrPostOnlyWouldTrade = errors.New("engine: post-only order would take liquidity")
 )
 
 // Book is the part of an order book that matching needs. The orderbook package
@@ -25,6 +33,8 @@ type Book interface {
 	// Best returns the front order of the best price level on side, or nil if
 	// that side is empty.
 	Best(side Side) *Order
+	// Orders yields the resting orders on side in matching priority.
+	Orders(side Side) iter.Seq[*Order]
 	// Add rests a limit order at the back of its price level's queue.
 	Add(o *Order) error
 	// Reduce decreases a resting order's remaining quantity by qty and removes
@@ -61,12 +71,21 @@ func NewMatcher(book Book) *Matcher {
 //   - A limit buy crosses while the maker's price is <= its limit; a limit sell
 //     crosses while the maker's price is >= its limit.
 //   - A market order crosses at any price.
-//   - After matching, an unfilled limit remainder rests on the book. An unfilled
-//     market remainder is discarded and never rests. Running out of liquidity is
-//     a normal outcome, not an error.
+//   - What happens to the unfilled remainder depends on TIF: GTC rests it on the
+//     book; IOC discards it. Market orders are always IOC or FOK, so their
+//     remainder never rests. Running out of liquidity is a normal outcome, not
+//     an error.
+//   - FOK: if the full quantity is not available within the limit, the order is
+//     rejected with ErrFOKNotFillable and nothing trades.
+//   - PostOnly: if the order would trade on arrival, it is rejected with
+//     ErrPostOnlyWouldTrade; otherwise it rests whole.
+//
+// FOK and PostOnly rejections are decided before matching, so they produce no
+// trades and leave the book unchanged, like validation errors. They depend only
+// on the current book, so they are deterministic.
 //
 // The taker is mutated in place: Seq is set and Remaining decreases with each
-// fill. For a market order, Remaining after Submit is the discarded quantity.
+// fill. For an IOC order, Remaining after Submit is the discarded quantity.
 //
 // An order whose ID is already resting is rejected before any matching, with
 // ErrDuplicateOrderID; otherwise it could trade against itself and then fail
@@ -82,6 +101,16 @@ func (m *Matcher) Submit(taker *Order, seq uint64) ([]Trade, error) {
 	}
 	if _, resting := m.book.Get(taker.ID); resting {
 		return nil, ErrDuplicateOrderID
+	}
+	switch taker.TIF {
+	case FOK:
+		if !m.fillable(taker) {
+			return nil, ErrFOKNotFillable
+		}
+	case PostOnly:
+		if maker := m.book.Best(taker.Side.Opposite()); maker != nil && crosses(taker, maker) {
+			return nil, ErrPostOnlyWouldTrade
+		}
 	}
 	taker.Seq = seq
 
@@ -118,12 +147,32 @@ func (m *Matcher) Submit(taker *Order, seq uint64) ([]Trade, error) {
 		})
 	}
 
-	if taker.Type == Limit && taker.Remaining.IsPositive() {
+	if taker.Remaining.IsPositive() && (taker.TIF == GTC || taker.TIF == PostOnly) {
 		if err := m.book.Add(taker); err != nil {
 			return trades, err
 		}
 	}
 	return trades, nil
+}
+
+// fillable reports whether the opposite side holds at least taker.Remaining
+// within taker's limit. It walks orders in matching priority and stops as soon
+// as the answer is known, so it visits no more orders than matching would.
+func (m *Matcher) fillable(taker *Order) bool {
+	need := taker.Remaining
+	for maker := range m.book.Orders(taker.Side.Opposite()) {
+		if !crosses(taker, maker) {
+			return false
+		}
+		if maker.Remaining.Cmp(need) >= 0 {
+			return true
+		}
+		// Cannot overflow: 0 < maker.Remaining < need. Comparing against what
+		// is still needed, instead of summing liquidity, avoids an overflowing
+		// running total on a deep book.
+		need, _ = need.Sub(maker.Remaining)
+	}
+	return false
 }
 
 // Cancel removes a resting order from the book and returns it, with Remaining
@@ -168,5 +217,5 @@ func validateTaker(o *Order) error {
 	case !o.Remaining.IsPositive():
 		return ErrInvalidQuantity
 	}
-	return nil
+	return validateTIF(o.Type, o.TIF)
 }

@@ -20,6 +20,7 @@ package orderbook
 import (
 	"errors"
 	"fmt"
+	"iter"
 	"slices"
 	"sort"
 
@@ -81,6 +82,21 @@ func (b *Book) Best(side engine.Side) *engine.Order {
 		return nil
 	}
 	return lv[0].head.order
+}
+
+// Orders yields the resting orders on side in matching priority: best price
+// level first, and oldest first within a level. The book must not be modified
+// while iterating.
+func (b *Book) Orders(side engine.Side) iter.Seq[*engine.Order] {
+	return func(yield func(*engine.Order) bool) {
+		for _, l := range *b.levels(side) {
+			for e := l.head; e != nil; e = e.next {
+				if !yield(e.order) {
+					return
+				}
+			}
+		}
+	}
 }
 
 // BestPrice returns the best price on side, or false if that side is empty.

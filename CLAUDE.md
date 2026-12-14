@@ -50,7 +50,7 @@ internal/wal/      append-only event log, snapshot, recovery/replay
 How the parts fit together:
 
 - **Data flow:** inbound command → the market's sequencer (a single goroutine) → WAL append → engine applies it to the order book → trade/events out.
-- **Dependency direction:** `orderbook` imports `engine` for `Order`, so `engine` must not import `orderbook`. `engine.Matcher` depends on the small `engine.Book` interface (`Get`, `Best`, `Add`, `Reduce`, `Cancel`), which `*orderbook.Book` satisfies. Tests that need a real book live in the external package `engine_test`.
+- **Dependency direction:** `orderbook` imports `engine` for `Order`, so `engine` must not import `orderbook`. `engine.Matcher` depends on the small `engine.Book` interface (`Get`, `Best`, `Orders`, `Add`, `Reduce`, `Cancel`), which `*orderbook.Book` satisfies. Tests that need a real book live in the external package `engine_test`.
 - **Isolation:** the engine and order book are single-threaded by design. They take no locks. Concurrency exists only at the sequencer layer, with one writer per market.
 - **Order book structure:** an ordered price index (B-Tree or similar) for bids and asks, where each price level holds a FIFO queue. A `map[OrderID]` gives O(1) lookup for cancels.
 - **Recovery:** load the latest snapshot, then replay WAL events after it. The resulting state must be byte-for-byte identical to the state before the crash.
@@ -70,7 +70,8 @@ How the parts fit together:
   - Better price matches first.
   - At the same price, the earlier sequence number matches first.
   - Trades execute at the resting (maker) order's price.
-- **Market orders:** if the order is not fully filled, the unfilled remainder is cancelled and never rests on the book. Liquidity running out is a normal outcome, not an error.
+- **Time in force:** GTC rests the remainder; IOC discards it; FOK fills in full or is rejected (`ErrFOKNotFillable`); PostOnly rests whole or is rejected if it would trade on arrival (`ErrPostOnlyWouldTrade`). FOK and PostOnly are decided before matching, so a rejection produces no trades and leaves the book unchanged. Never implement them as "match, then roll back".
+- **Market orders:** only IOC (the default) or FOK. The unfilled remainder never rests on the book. Liquidity running out is a normal outcome, not an error. There is no price protection yet, so a large market order can sweep deep into a thin book.
 - **Order IDs:** `Submit` rejects an ID that is already resting (`ErrDuplicateOrderID`) before any matching, so an order can never trade against itself. The engine keeps no history of finished orders, so rejecting reuse of a filled or cancelled ID is the sequencer's job.
 - **Cancel:** `Matcher.Cancel` returns `ErrOrderNotResting` for anything not on the book (unknown, filled, already cancelled, market) and changes nothing. A partially filled order can be cancelled; its trades stand.
 - **Every state change goes through the WAL.** Do not add any path that mutates the book without a corresponding logged event.

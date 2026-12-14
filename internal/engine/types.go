@@ -54,6 +54,46 @@ func (t OrderType) String() string {
 	return fmt.Sprintf("OrderType(%d)", uint8(t))
 }
 
+// TimeInForce says what happens to the part of an order that does not fill
+// immediately.
+type TimeInForce uint8
+
+const (
+	// GTC (good till cancel) rests the unfilled remainder on the book.
+	GTC TimeInForce = iota + 1
+	// IOC (immediate or cancel) fills what it can and discards the rest.
+	IOC
+	// FOK (fill or kill) fills the whole quantity immediately or is rejected
+	// with no trades.
+	FOK
+	// PostOnly rests the whole order as a maker, or is rejected if it would
+	// trade on arrival. It never takes liquidity.
+	PostOnly
+)
+
+func (t TimeInForce) String() string {
+	switch t {
+	case GTC:
+		return "GTC"
+	case IOC:
+		return "IOC"
+	case FOK:
+		return "FOK"
+	case PostOnly:
+		return "POST_ONLY"
+	}
+	return fmt.Sprintf("TimeInForce(%d)", uint8(t))
+}
+
+// DefaultTIF is the time in force NewOrder uses: GTC for limit orders, IOC for
+// market orders.
+func DefaultTIF(typ OrderType) TimeInForce {
+	if typ == Market {
+		return IOC
+	}
+	return GTC
+}
+
 type OrderID uint64
 
 // Order is a request to trade. Price is ignored for market orders.
@@ -62,6 +102,7 @@ type Order struct {
 	Market    string
 	Side      Side
 	Type      OrderType
+	TIF       TimeInForce
 	Price     fixed.Decimal
 	Quantity  fixed.Decimal // original size; never changes
 	Remaining fixed.Decimal // unfilled size; decreases on each fill
@@ -75,11 +116,20 @@ var (
 	ErrInvalidPrice    = errors.New("engine: limit price must be positive")
 	ErrMarketPrice     = errors.New("engine: market order must not set a price")
 	ErrEmptyMarket     = errors.New("engine: market is empty")
+	ErrInvalidTIF      = errors.New("engine: invalid time in force")
+	ErrMarketTIF       = errors.New("engine: market order must be IOC or FOK")
 )
 
-// NewOrder validates the inputs and returns an order with Remaining = Quantity.
+// NewOrder validates the inputs and returns an order with Remaining = Quantity
+// and the default time in force for its type (see DefaultTIF).
 // Seq is left at zero; the sequencer sets it.
 func NewOrder(id OrderID, market string, side Side, typ OrderType, price, qty fixed.Decimal) (*Order, error) {
+	return NewOrderTIF(id, market, side, typ, DefaultTIF(typ), price, qty)
+}
+
+// NewOrderTIF is NewOrder with an explicit time in force. Limit orders accept
+// any TimeInForce; market orders accept only IOC and FOK.
+func NewOrderTIF(id OrderID, market string, side Side, typ OrderType, tif TimeInForce, price, qty fixed.Decimal) (*Order, error) {
 	if market == "" {
 		return nil, ErrEmptyMarket
 	}
@@ -101,15 +151,29 @@ func NewOrder(id OrderID, market string, side Side, typ OrderType, price, qty fi
 	default:
 		return nil, ErrInvalidType
 	}
+	if err := validateTIF(typ, tif); err != nil {
+		return nil, err
+	}
 	return &Order{
 		ID:        id,
 		Market:    market,
 		Side:      side,
 		Type:      typ,
+		TIF:       tif,
 		Price:     price,
 		Quantity:  qty,
 		Remaining: qty,
 	}, nil
+}
+
+func validateTIF(typ OrderType, tif TimeInForce) error {
+	if tif < GTC || tif > PostOnly {
+		return ErrInvalidTIF
+	}
+	if typ == Market && tif != IOC && tif != FOK {
+		return ErrMarketTIF
+	}
+	return nil
 }
 
 // Filled returns Quantity - Remaining.
