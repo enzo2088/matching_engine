@@ -9,6 +9,7 @@ A deterministic spot-exchange matching engine in pure Go. Work in progress.
   - Group commit: one write and one fsync per batch, applied only after it is durable
   - CRC-framed log; torn tails are truncated, mid-log corruption is reported, never skipped
   - Recovered state is checked byte for byte against the state before shutdown
+  - Rules and failure handling: [docs/wal.md](docs/wal.md)
 
 ```bash
 go test -race ./...
