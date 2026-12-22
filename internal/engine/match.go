@@ -59,6 +59,16 @@ func NewMatcher(book Book) *Matcher {
 	return &Matcher{book: book}
 }
 
+// RestoreMatcher returns a matcher over book whose next trade ID is
+// lastTradeID+1. Recovery uses it to continue from a snapshot.
+func RestoreMatcher(book Book, lastTradeID TradeID) *Matcher {
+	return &Matcher{book: book, lastTradeID: lastTradeID}
+}
+
+// LastTradeID returns the ID of the most recent trade, or 0 if there has been
+// none. Snapshots record it so trade IDs continue without gaps or reuse.
+func (m *Matcher) LastTradeID() TradeID { return m.lastTradeID }
+
 // Submit matches an incoming (taker) order against the opposite side of the
 // book and returns the resulting trades in execution order. seq is the
 // sequencer's number for this command; it is stored on the order and on every
