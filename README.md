@@ -156,7 +156,7 @@ What the tests cover:
 - **Recovery:** state after restart is compared **byte for byte** with the state before it, in three cases: WAL only, snapshot plus WAL, and a torn last write. Also covered: seq gaps, concurrent clients, parallel markets, and fail-stop on a disk error.
 - **Mutation checks:** during development, deliberately broken versions of key lines (skipping the FOK pre-check, ignoring a flush error, dropping the snapshot's trade ID) were confirmed to make tests fail.
 
-CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs gofmt, `go vet`, `go test -race`, short fuzz runs, one pass of every benchmark, cross-builds for linux/amd64 and arm64, and a multi-platform Docker build.
+CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs gofmt, `go vet`, `go test -race`, short fuzz runs, one pass of every benchmark, cross-builds for linux/amd64 and arm64, a multi-platform Docker build, and a container smoke test ([scripts/docker-smoke.sh](scripts/docker-smoke.sh)): start the image, place orders, then check the book survives a graceful restart and a kill.
 
 ## Benchmarks
 
