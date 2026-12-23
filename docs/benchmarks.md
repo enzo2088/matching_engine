@@ -1,8 +1,13 @@
 # Benchmarks
 
-Measured throughput of the matching engine at three layers: pure in-memory matching, the WAL on its own, and the full sequencer path (channel handoff → WAL → matching → reply). There is no network API yet, so there are **no through-API numbers**.
+Measured throughput of the matching engine at four layers:
 
-All numbers come from one laptop and are not a capacity claim. Section 7 explains why they will differ on a server.
+1. pure in-memory matching;
+2. the WAL on its own;
+3. the full sequencer path (channel handoff → WAL → matching → reply);
+4. the HTTP/JSON API over loopback TCP.
+
+All numbers come from one laptop and are not a capacity claim. Section 11 explains why they will differ on a server.
 
 ## 1. Environment
 
@@ -108,20 +113,50 @@ The fsync rows are bound by the disk, not the CPU, so throttling barely affects 
 |---|---|---|---|---|
 | ops/s (total) | 713k | 666k | 864k | 1.17M |
 
-## 7. Findings
+## 7. Through the HTTP API
+
+`BenchmarkAPI` sends the mixed workload over HTTP/1.1 with keep-alive. The server is a real `net/http` server on loopback TCP (`httptest.NewServer`), and each client goroutine holds one connection. Each operation includes:
+
+- decoding the JSON request;
+- the full sequencer path (section 6);
+- encoding the JSON reply.
+
+Request bodies are built before the timer starts. Client and server run in one process and share the CPU, so these figures are a lower bound for a server on its own machine. These are medians of 3 sustained runs.
+
+| Sync | Clients | ops/s | B/op | allocs/op |
+|---|---|---|---|---|
+| none | 1 | 27.8k (≈ 36 µs per round trip) | 7.9 KiB | 97 |
+| none | 16 | 125k | 7.7 KiB | 95 |
+| none | 64 | 157k | 7.7 KiB | 95 |
+| none | 256 | 156k | 7.8 KiB | 95 |
+| fsync | 1 | 274 | 8.8 KiB | 98 |
+| fsync | 16 | 2.1k | 8.4 KiB | 97 |
+| fsync | 64 | 7.2k | 8.2 KiB | 96 |
+| fsync | 256 | 27.3k | 8.1 KiB | 95 |
+
+A CPU profile of `nosync/clients=64` puts **89% of CPU time in system calls**:
+
+- socket `read` takes 43% (client and server);
+- socket `write` takes 45% (client, server, and the WAL);
+- the WAL's share of the writes is 10%.
+
+The handler, JSON, and matching are each under 1%. Each request costs four socket system calls (client write, server read, server write, client read). Almost all of the roughly 95 allocations per request come from `net/http` on the client and server sides.
+
+## 8. Findings
 
 1. **Durability costs far more than matching.** Matching an order takes about 94 ns. One durable fsync on this machine takes about 3.8 ms, roughly 40,000 times longer. With an fsync per order, throughput is 272 orders/s.
 2. **Group commit is the fix.** Under fsync, 256 concurrent clients share each fsync across about 177 commands. That raises throughput from 272 to 50.6k ops/s (**186×**), and each acknowledged order is still durable. The ceiling is `MaxBatch / fsync time` = 256 / 3.8 ms ≈ 67k ops/s, which matches the measured batch-256 WAL figure of 63k.
 3. **Without fsync, overhead lies outside the matcher.** One client gets 344k ops/s, about 2.9 µs per operation: two goroutine wake-ups, a reply channel, and a `write` call per batch. Matching is about 3% of that. A CPU profile of `BenchmarkMarkets/markets=8` shows 79% of CPU time in the `write` system call.
-4. **Multi-market throughput through the sequencer is limited by the OS write path, not by the engine.** In memory, markets scale up to the performance cores. Through the WAL, they hit the macOS limit on parallel writes to separate files (section 5). Linux may behave differently. This has not been measured.
-5. **The allocation optimization tried did not help.** pprof showed three equal sources of allocation:
+4. **HTTP costs more than everything behind it.** Without fsync, the API reaches 157k ops/s, about 6.5× below calling the sequencer directly (1.02M). The profile shows socket system calls, not JSON or matching. With fsync, 256 clients still reach 27.3k ops/s, because group commit works the same behind the API.
+5. **Multi-market throughput through the sequencer is limited by the OS write path, not by the engine.** In memory, markets scale up to the performance cores. Through the WAL, they hit the macOS limit on parallel writes to separate files (section 5). Linux may behave differently. This has not been measured.
+6. **The allocation optimization tried did not help.** pprof showed three equal sources of allocation:
    - the `Order` built by `NewOrderTIF`;
    - the trades slice in `Submit`;
    - the queue entry in `Book.Add`.
 
    Giving the trades slice capacity 4 on its first append avoided regrowth from 1 to 2 to 4, but benchstat measured **+1.3% time and +11–17% B/op** (p = 0.000, n = 10). Most taking orders fill against a single maker, so the larger first allocation wasted memory. The change was reverted.
 
-## 8. Where the time goes (in-memory, mixed)
+## 9. Where the time goes (in-memory, mixed)
 
 CPU profile of `BenchmarkMatch/mixed`, limited to the matching path:
 
@@ -142,7 +177,7 @@ Over the whole process, most CPU time goes to the runtime:
 
 Each pass throws away a book of about 47,000 orders, so a long-running engine would spend less time on these.
 
-## 9. Reproducing
+## 10. Reproducing
 
 ```bash
 # In-memory, 10 runs, compare with benchstat
@@ -152,6 +187,9 @@ benchstat bench.txt
 # WAL alone; sequencer path (slow: fsync cases take ~1 s each)
 go test -bench=. -count=3 -run=^$ ./internal/wal
 go test -bench=. -benchmem -count=3 -run=^$ ./internal/sequencer
+
+# Through the HTTP API (slow: about 2 minutes per run)
+go test -bench=BenchmarkAPI -benchmem -count=3 -run=^$ ./internal/api
 
 # CPU and memory profile of the mixed workload
 go test -bench=BenchmarkMatch/mixed -run=^$ -cpuprofile cpu.out -memprofile mem.out ./internal/engine
@@ -163,10 +201,10 @@ go test -race -run=^$ -bench=. -benchtime=200x ./...
 
 Run benchmark groups one at a time. Running them concurrently makes them compete for CPU and disk.
 
-## 10. Limitations of these numbers
+## 11. Limitations of these numbers
 
 - **One laptop, macOS.** Server figures will differ: Linux `fsync` without `F_FULLFSYNC`, NVMe with power-loss protection, more performance cores, no thermal throttling.
 - **Sustained runs are throttled.** See section 1.
 - **Concurrent client streams are approximate.** With several clients, operations are interleaved in arrival order, so a cancel may target a different order than in the single-client stream. The mix of operation types stays the same.
 - **Streams are sized to the run.** Each sequencer run generates exactly `b.N` operations, so the stream never wraps. An earlier version reused a fixed 1,000,000-operation stream and wrapped by up to 39% in the fastest cases. Those runs were discarded.
-- **No API layer.** Section 6 is the closest figure to end-to-end. Network and serialization costs are not included.
+- **The API benchmark is single-process loopback.** Real clients on other machines add network latency, but they no longer share the server's CPU. HTTP/1.1 with JSON is a simple baseline, not a low-latency protocol. A binary protocol or a persistent stream (WebSocket, FIX, or gRPC streaming) would remove most of the per-request system calls and allocations.

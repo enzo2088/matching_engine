@@ -1,0 +1,7 @@
+.git
+.github
+data
+*.out
+*.prof
+*.test
+bench.txt

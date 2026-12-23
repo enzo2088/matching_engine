@@ -39,14 +39,15 @@ Compare benchmark runs with `benchstat` (`golang.org/x/perf/cmd/benchstat`).
 ## Architecture (target design; update as the code lands)
 
 ```
-cmd/engine/        entrypoint (API / demo runner)
+cmd/engine/        HTTP server entrypoint: flags, recovery log, graceful shutdown (snapshot on exit)
+internal/api/      HTTP/JSON handlers; decimals travel as JSON strings, never numbers
 internal/fixed/    fixed-point price & quantity types
 internal/orderbook/  per-market book: price levels + FIFO queues + order index
 internal/engine/   matching logic (limit, market, cancel, partial fill) — pure & deterministic
 internal/sequencer/  single writer per market; markets run in parallel
 internal/wal/      append-only event log, snapshot, recovery/replay
 internal/workload/ seeded order-stream generator shared by benchmarks
-docs/              wal.md (WAL rules), benchmarks.md (results and method)
+docs/              wal.md (WAL rules), benchmarks.md (results and method), adr/ (design decisions)
 ```
 
 How the parts fit together:

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 )
 
 // Markets runs one Sequencer per market. Each has its own goroutine, WAL, and
@@ -39,6 +40,28 @@ func OpenMarkets(root string, names []string, base Config) (*Markets, error) {
 func (m *Markets) Get(market string) (*Sequencer, bool) {
 	s, ok := m.byName[market]
 	return s, ok
+}
+
+// Names returns the market names in sorted order.
+func (m *Markets) Names() []string {
+	names := make([]string, 0, len(m.byName))
+	for name := range m.byName {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
+}
+
+// SnapshotAll writes a snapshot of every market, so the next start replays
+// little or no WAL. It returns the errors joined.
+func (m *Markets) SnapshotAll() error {
+	var errs []error
+	for _, name := range m.Names() {
+		if err := m.byName[name].Snapshot(); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", name, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // Close closes every market and returns their errors joined.
