@@ -45,6 +45,8 @@ internal/orderbook/  per-market book: price levels + FIFO queues + order index
 internal/engine/   matching logic (limit, market, cancel, partial fill) — pure & deterministic
 internal/sequencer/  single writer per market; markets run in parallel
 internal/wal/      append-only event log, snapshot, recovery/replay
+internal/workload/ seeded order-stream generator shared by benchmarks
+docs/              wal.md (WAL rules), benchmarks.md (results and method)
 ```
 
 How the parts fit together:

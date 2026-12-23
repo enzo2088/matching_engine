@@ -144,6 +144,11 @@ type Sequencer struct {
 	seq     uint64 // last assigned sequence number
 	fatal   error
 
+	// Group-commit counters, owned by the run goroutine. Read them only
+	// after Close, which orders them before the read.
+	flushes     uint64
+	flushedCmds uint64
+
 	reqs      chan request
 	quit      chan struct{}
 	done      chan struct{}
@@ -412,6 +417,8 @@ func (s *Sequencer) commit(cmds []pending) {
 		if err := s.log.Flush(s.cfg.Sync == SyncEveryBatch); err != nil {
 			s.stop(err)
 		}
+		s.flushes++
+		s.flushedCmds += uint64(len(cmds))
 	}
 	for _, p := range cmds {
 		if s.fatal != nil {

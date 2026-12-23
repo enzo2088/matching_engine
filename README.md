@@ -14,3 +14,17 @@ A deterministic spot-exchange matching engine in pure Go. Work in progress.
 ```bash
 go test -race ./...
 ```
+
+## Benchmarks
+
+Apple M4 MacBook Air (fanless), Go 1.27.5, mixed workload. Sustained-load medians; full method and caveats in [docs/benchmarks.md](docs/benchmarks.md).
+
+| Layer | Throughput |
+|---|---|
+| Pure in-memory matching, 1 market | 10.6M ops/s (94 ns/op) |
+| Sequencer + WAL, no fsync, 256 clients | 1.02M ops/s |
+| Sequencer + WAL, fsync per order (1 client) | 272 ops/s |
+| Sequencer + WAL, fsync with group commit (256 clients, ~177 cmds/fsync) | 50.6k ops/s |
+| Through a network API | not measured yet |
+
+Durability, not matching, is the bottleneck: one `F_FULLFSYNC` on macOS takes ~3.8 ms. Group commit spreads it across a batch and raises durable throughput 186×.
